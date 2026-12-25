@@ -1,22 +1,24 @@
 # firewalld-rest
 
-Host-native `firewalld-dbus-rest` daemon (Go) plus a containerized FastMCP
-server for managing firewalld on AlmaLinux 10 `bootc` homelab hosts over
-Cloudflare Mesh (`10.64.0.0/16`, `*.mesh.homelabb.cc`).
+Host-native `firewalld-dbus-rest` daemon (Go) exposing a narrow,
+mTLS-authenticated REST API for managing firewalld on AlmaLinux 10 `bootc`
+homelab hosts over Cloudflare Mesh (`10.64.0.0/16`, `*.mesh.homelabb.cc`).
 
-Authentication and transport security use **mTLS with certificates issued by
-OpenBao PKI**: each host serves a certificate for its mesh FQDN and verifies a
-client certificate from the MCP server; the MCP server verifies each host
-certificate and presents its own client certificate. There are no shared API
-keys, no custom static CA directory, and no plaintext mode.
+This repository is **API only**. The API consumer (MCP tools) lives in the
+separate `network-tools-mcp` project in Orca.
+
+Transport security and client authentication use **mTLS with certificates
+issued by OpenBao PKI**: each host serves a certificate for its mesh FQDN and
+verifies a client certificate from the API client; the client verifies each
+host certificate and presents its own client certificate. There are no shared
+API keys, no custom static CA directory, and no plaintext mode.
 
 ```text
 [OpenBao PKI]
-   |  issues short-lived server certs (per host) and client cert (MCP)
+   |  issues short-lived server certs (per host) + client cert for the API client
    v
-[MCP Server Quadlet (rootless Podman)]
+[API client (network-tools-mcp in Orca)]
    |  HTTPS + mTLS over Cloudflare Mesh (10.64.0.0/16)
-   |  client cert/key + OpenBao CA bundle from Podman secret mounts
    v
 [Each AlmaLinux 10 bootc host]
    |-- systemd-sysusers: fwrest (UID/GID 2150, non-root)
@@ -44,8 +46,6 @@ deploy/bootc/Containerfile          Multi-stage bootc image build
 deploy/host/sysusers.d/             fwrest service account
 deploy/host/polkit-1/rules.d/       Narrow Polkit rule for fwrest
 deploy/host/systemd/system/         Hardened systemd unit
-deploy/quadlet/fwrest-mcp.container Rootless Podman Quadlet for the MCP server
-mcp/                                FastMCP server, container image, hosts.yaml example
 scripts/smoke-test.sh               Real-firewalld mTLS end-to-end smoke test
 ```
 
@@ -90,8 +90,8 @@ Examples (assuming OpenBao-issued client material):
 ```bash
 BASE=https://proxmox-1.mesh.homelabb.cc:8443
 CA=/path/to/openbao-ca-bundle.pem
-CERT=/path/to/fw-mcp-client-chain.pem
-KEY=/path/to/fw-mcp-client.key
+CERT=/path/to/client-chain.pem
+KEY=/path/to/client.key
 
 # No client cert needed for health, but server cert is still verified.
 curl -sS --cacert "$CA" "$BASE/v1/health"
@@ -134,7 +134,7 @@ never logged.
 
 ```bash
 make build                       # bin/firewalld-dbus-rest
-make test                        # Go tests + MCP tests
+make test                        # Go unit tests
 sudo make smoke                  # mTLS smoke test against real firewalld
 ```
 
@@ -154,6 +154,7 @@ Daemon flags:
 | `--max-timeout` | `86400` | Maximum accepted timeout seconds |
 | `--dbus-timeout` | `5s` | Per-call D-Bus timeout |
 | `--log-level` | `info` | `debug`, `info`, `warn`, `error` |
+| `--version` | | Print version and exit |
 
 TLS is mandatory; the daemon refuses to start unless `--tls-cert`, `--tls-key`,
 `--tls-client-ca`, and at least one `--mtls-allowed-clients` value are supplied.
@@ -176,9 +177,9 @@ atomically, keeping the previous configuration if loading fails.
   is required for `getPorts`.
 - `/usr/lib/systemd/system/firewalld-dbus-rest.service` — runs as `fwrest`,
   reads `/etc/fwrest/tls/{server.crt,server.key,ca-bundle.pem}`, passes
-  `--mtls-allowed-clients fw-mcp.mesh.homelabb.cc` (adjust to your identity),
-  and is hardened (`ProtectSystem=strict`, `NoNewPrivileges=yes`, empty
-  capability set, etc.).
+  `--mtls-allowed-clients network-tools-mcp.mesh.homelabb.cc` (adjust to the
+  identity issued for your API client), and is hardened
+  (`ProtectSystem=strict`, `NoNewPrivileges=yes`, empty capability set, etc.).
 
 ```bash
 podman build -f deploy/bootc/Containerfile \
@@ -196,19 +197,19 @@ chmod 0644 /etc/fwrest/tls/server.crt /etc/fwrest/tls/ca-bundle.pem
 ```
 
 The unit binds `0.0.0.0:8443` because the mesh/WARP IP is not fixed at boot.
-Restrict port 8443 at the firewall layer so only the MCP host can reach it.
-**Caveat:** the `trusted` zone has an accept-all target, so rich rules cannot
-restrict it. Use a dedicated mesh zone with the default/reject target and an
-accept rich rule for only the MCP host IP, or bind the daemon to a fixed mesh
-address if your deployment has one. Verify from the console before rolling out
-so you do not lock yourself out. Example dedicated-zone shape:
+Restrict port 8443 at the firewall layer so only the API client host can reach
+it. **Caveat:** the `trusted` zone has an accept-all target, so rich rules
+cannot restrict it. Use a dedicated mesh zone with the default/reject target
+and an accept rich rule for only the API client host IP, or bind the daemon to
+a fixed mesh address if your deployment has one. Verify from the console before
+rolling out so you do not lock yourself out. Example dedicated-zone shape:
 
 ```bash
 # Illustrative only; adapt interface/source and test from console first.
 firewall-cmd --permanent --new-zone=mesh
 firewall-cmd --permanent --zone=mesh --add-source=10.64.0.0/16
 firewall-cmd --permanent --zone=mesh \
-  --add-rich-rule='rule family=ipv4 source address=<MCP_HOST_IP>/32 port port=8443 protocol=tcp accept'
+  --add-rich-rule='rule family=ipv4 source address=<API_CLIENT_HOST_IP>/32 port port=8443 protocol=tcp accept'
 firewall-cmd --reload
 ```
 
@@ -235,9 +236,9 @@ bao write pki/roles/fwrest-server \
   ttl=24h \
   max_ttl=168h
 
-# Client-role: exact MCP identity only, client EKU only.
+# Client-role: exact API client identity only, client EKU only.
 bao write pki/roles/fwrest-client \
-  allowed_domains=fw-mcp.mesh.homelabb.cc \
+  allowed_domains=network-tools-mcp.mesh.homelabb.cc \
   allow_bare_domains=true \
   allow_subdomains=false \
   require_cn=true \
@@ -271,15 +272,16 @@ systemctl status firewalld-dbus-rest.service
 
 If your PKI uses an intermediate CA, make sure `ca-bundle.pem` contains the
 full CA chain needed to verify both peer directions (issuing CA + root). The
-same bundle is used for host-to-client and MCP-to-server verification.
+same bundle is used for host-to-client and client-to-server verification.
 
-Issue the MCP client certificate once and keep it only in Podman secrets on the
-MCP host:
+The API client certificate is issued by OpenBao for `network-tools-mcp` and
+kept by that client project's own secret mechanism (not in this repository).
+For manual testing:
 
 ```bash
 bao write -format=json pki/issue/fwrest-client \
-  common_name=fw-mcp.mesh.homelabb.cc \
-  alt_names=fw-mcp.mesh.homelabb.cc ttl=24h > /tmp/fwrest-client.json
+  common_name=network-tools-mcp.mesh.homelabb.cc \
+  alt_names=network-tools-mcp.mesh.homelabb.cc ttl=24h > /tmp/fwrest-client.json
 
 jq -r '.data.certificate' /tmp/fwrest-client.json > client-chain.pem
 jq -r '.data.ca_chain[]?' /tmp/fwrest-client.json >> client-chain.pem
@@ -289,6 +291,9 @@ chmod 0600 client.key client-chain.pem ca-bundle.pem
 rm -f /tmp/fwrest-client.json
 ```
 
+The client certificate identity (CommonName or SAN) must appear in the host
+unit's `--mtls-allowed-clients` list.
+
 ### Rotation
 
 - **Host server cert/key/CA:** OpenBao Agent (or your provisioning script)
@@ -297,10 +302,9 @@ rm -f /tmp/fwrest-client.json
   atomically swaps the TLS configuration; existing connections finish with the
   old cert and new connections use the new one. If reload fails, the previous
   TLS configuration stays active.
-- **MCP client cert/key:** reissue with OpenBao, update the Podman secrets
-  (`podman secret create --replace ...`), and restart the Quadlet
-  (`systemctl --user restart fwrest-mcp.service`) so the secret mounts refresh.
-- **MCP allowed identity changes:** update the server unit's
+- **API client cert/key:** reissue with OpenBao and deploy through the
+  `network-tools-mcp` project's secret mechanism.
+- **API client identity changes:** update the host unit's
   `--mtls-allowed-clients` list and restart the host daemon.
 
 ### Verify from a mesh-connected machine
@@ -314,94 +318,13 @@ curl -sS -o /dev/null -w '%{http_code}\n' --cacert ca-bundle.pem \
 curl -sS -o /dev/null -w '%{http_code}\n' --cacert ca-bundle.pem \
   https://proxmox-1.mesh.homelabb.cc:8443/v1/zones/public/ports
 
-# With the MCP client cert/key: HTTP 200.
+# With the API client cert/key: HTTP 200.
 curl -sS -o /dev/null -w '%{http_code}\n' --cacert ca-bundle.pem \
   --cert client-chain.pem --key client.key \
   https://proxmox-1.mesh.homelabb.cc:8443/v1/zones/public/ports
 ```
 
-## Phase 3: Containerized MCP server (rootless Podman Quadlet)
-
-### Host inventory and mTLS secrets
-
-```bash
-sudo install -d -m 0755 /etc/fw-mcp
-sudo install -m 0644 mcp/hosts.yaml.example /etc/fw-mcp/hosts.yaml
-# Edit host aliases/URLs; ca_file/client_cert/client_key point at /run/secrets/*
-```
-
-`hosts.yaml` is strictly validated: unknown keys (including any legacy
-`secret_env`), duplicate YAML keys, non-HTTPS URLs, URL credentials/paths/
-queries, missing/empty TLS files, and invalid certificate/key pairs all fail
-startup (and `--check-config`). Host entries contain only `url`; the client
-certificate identity is global to the MCP process.
-
-Create Podman secrets as the rootless service user that will run the Quadlet.
-The files are the OpenBao-issued PEMs from Phase 2:
-
-```bash
-podman secret create --replace fwrest-mcp-ca ca-bundle.pem
-podman secret create --replace fwrest-mcp-client-cert client-chain.pem
-podman secret create --replace fwrest-mcp-client-key client.key
-```
-
-The Quadlet mounts them as files with owner `2150:2150` and mode `0400`:
-
-```text
-/run/secrets/fwrest-ca.crt
-/run/secrets/fwrest-client.crt
-/run/secrets/fwrest-client.key
-```
-
-The MCP tools are `list_ports`, `add_port`, `remove_port`, and `commit_zone`.
-Inputs are validated by the FastMCP schema and again in the client; host
-aliases are resolved strictly from `hosts.yaml`. Requests use a 5s timeout
-(configurable via `request_timeout`), OpenBao CA verification with SNI/hostname
-checking, mTLS client authentication, no redirect following, no proxy
-environment inheritance, and a per-call `X-Request-ID`. Every tool returns a
-structured result:
-
-```json
-{"host":"proxmox-1","zone":"public","ok":true,"detail":"1 port(s) enabled","request_id":"...","ports":["443/tcp"]}
-```
-
-`add_port` defaults to `timeout=300`; `remove_port` defaults to
-`override_protection=false`; `commit_zone` defaults to `runtimeToPermanent`.
-
-### Build and deploy
-
-```bash
-podman build -f mcp/Containerfile -t localhost/firewalld-rest-mcp:latest mcp
-
-# Validate config and mTLS material without serving:
-podman run --rm \
-  --secret fwrest-mcp-ca,type=mount,target=fwrest-ca.crt,uid=2150,gid=2150,mode=0400 \
-  --secret fwrest-mcp-client-cert,type=mount,target=fwrest-client.crt,uid=2150,gid=2150,mode=0400 \
-  --secret fwrest-mcp-client-key,type=mount,target=fwrest-client.key,uid=2150,gid=2150,mode=0400 \
-  -v /etc/fw-mcp/hosts.yaml:/etc/fw-mcp/hosts.yaml:ro,Z \
-  --read-only --tmpfs /tmp --tmpfs /run/secrets \
-  localhost/firewalld-rest-mcp:latest --check-config
-```
-
-Install `deploy/quadlet/fwrest-mcp.container` as
-`~/.config/containers/systemd/fwrest-mcp.container` for the service user. Keep
-the `Tmpfs=/run/secrets` line alongside `ReadOnly=true` on current Podman/crun,
-where secret mounts otherwise fail on a read-only rootfs. Adjust `PublishPort`
-to the management/mesh address, and enable lingering so the user service starts
-at boot:
-
-```bash
-loginctl enable-linger "$USER"
-systemctl --user daemon-reload
-systemctl --user start fwrest-mcp.service
-journalctl --user -u fwrest-mcp.service -f
-```
-
-MCP clients connect to `http://<mcp-host>:8000/mcp` with the streamable HTTP
-transport (or set `MCP_TRANSPORT=stdio` if launching the container per client).
-Restrict ingress to port 8000 to your MCP clients as well.
-
-## Phase 4: Verification checklist
+## Phase 3: Verification checklist
 
 | Check | How | Expected result |
 | :--- | :--- | :--- |
@@ -409,32 +332,30 @@ Restrict ingress to port 8000 to your MCP clients as well.
 | Protected endpoint without client cert | `curl --cacert ... .../v1/zones/public/ports` | `401 unauthorized` before D-Bus |
 | Client cert signed by wrong CA | `curl --cert other ...` | TLS handshake failure, no HTTP |
 | Client cert with unlisted identity | valid CA cert for another CN/SAN | `403 client_certificate_not_allowed` |
-| Valid MCP client cert | `curl --cert client-chain.pem --key client.key ...` | `200` with port list |
+| Valid API client cert | `curl --cert client-chain.pem --key client.key ...` | `200` with port list |
 | Invalid zone / port (`0`, `70000`, `;id`) | `make test`, `sudo make smoke`, or curl | `400` validation error, no D-Bus call |
 | Runtime add with `timeout=60` | `POST` port with timeout 60 | Port appears in `firewall-cmd --list-ports`; disappears after timeout |
 | Attempt to drop SSH / management port | `DELETE .../22/tcp` | `403 protected_port` unless `?override=true` |
 | Audit log check | `journalctl -u firewalld-dbus-rest` | Caller IP, `X-Request-ID`, `client_identity`, `client_cert_cn`, zone, port, proto, timeout, outcome; no keys/certs |
 | Reboot survival test | Add runtime port, reboot without commit; second add + `POST .../commit`, reboot | Runtime-only rule gone after reboot; committed rule survives |
 | Cert rotation test | Replace `/etc/fwrest/tls/*` from OpenBao, `systemctl reload`, reconnect | New cert served, old connections finish; failed reload keeps old cert |
-| MCP end-to-end | Call `list_ports` / timed `add_port` via MCP client | Structured `{host, zone, ok, detail}` result; auto-revert works |
 
-`make test` covers Go unit tests (mTLS identity matching, validation, protected
-ports, error mapping, audit logging, TLS reloader) and MCP tests (strict config
-matching, mTLS context construction, tool schema/behavior). `sudo make smoke`
-generates a throwaway OpenBao-style PKI, runs the real daemon against real
-firewalld over mTLS, verifies identity rejection and timed auto-revert, and
-restores the original port state.
+`make test` covers mTLS identity matching, validation, protected ports, error
+mapping, audit logging, and TLS reloader behavior. `sudo make smoke` generates a
+throwaway OpenBao-style PKI, runs the real daemon against real firewalld over
+mTLS, verifies identity rejection and timed auto-revert, and restores the
+original port state.
 
 ## Releases and CI
 
 GitHub Actions workflows live in `.github/workflows/`:
 
-- `ci.yml` runs Go formatting/vet/race tests and the MCP pytest suite on pushes
-  to `main` and pull requests.
-- `release.yml` runs tests, cross-compiles static Linux binaries for
-  `x86_64` (`linux/amd64`) and `aarch64` (`linux/arm64`) with the release tag
-  injected via `-X main.version=...`, and on `v*` tag pushes publishes a GitHub
-  release containing:
+- `ci.yml` runs Go formatting/vet/race tests on pushes to `main` and pull
+  requests.
+- `release.yml` runs tests, cross-compiles static Linux binaries for `x86_64`
+  (`linux/amd64`) and `aarch64` (`linux/arm64`) with the release tag injected
+  via `-X main.version=...`, and on `v*` tag pushes publishes a GitHub release
+  containing:
   - `firewalld-dbus-rest-linux-x86_64`
   - `firewalld-dbus-rest-linux-aarch64`
   - `SHA256SUMS`
@@ -453,15 +374,13 @@ artifacts without publishing a release.
 
 - OpenBao itself is not embedded: the repo documents the PKI roles, issuance
   flow, least-privilege OpenBao Agent provisioning, and consumes the resulting
-  PEMs as host files and Podman secret mounts.
+  PEMs as host files.
 - `runtimeToPermanent` and `reload` act on the whole firewalld runtime, not a
-  single zone. Use `commit_zone` deliberately after verifying the listed ports.
+  single zone. Use `commit` deliberately after verifying the listed ports.
 - `trusted`/accept-all zones do not enforce rich-rule restrictions; plan mesh
   ingress accordingly (see Phase 1 caveat).
 - `--mtls-allowed-clients` matches certificate CommonName, DNS SANs, or URI
   SANs (for example a SPIFFE URI) exactly; list more than one identity with
-  commas if you run multiple MCP instances or rotate identities.
-- Server certificates must include the host's mesh FQDN in a DNS SAN; the MCP
-  client enforces hostname verification.
-- `make test-mcp` creates `.venv-mcp` and installs the pinned MCP runtime lock
-  plus pytest; the container image installs only `mcp/requirements.lock`.
+  commas if you run multiple API clients or rotate identities.
+- Server certificates must include the host's mesh FQDN in a DNS SAN; clients
+  must enforce hostname verification.

@@ -18,7 +18,7 @@ REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 PORT=${SMOKE_PORT:-18080}
 ZONE=${SMOKE_ZONE:-public}
 BASE="https://127.0.0.1:${PORT}"
-CLIENT_IDENTITY="fw-mcp.mesh.homelabb.cc"
+CLIENT_IDENTITY="network-tools-mcp.mesh.homelabb.cc"
 TMPDIR=$(mktemp -d /tmp/fwrest-smoke.XXXXXX)
 BIN="${TMPDIR}/firewalld-dbus-rest"
 LOG="${TMPDIR}/daemon.log"
@@ -79,7 +79,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
     -keyout "${CA_KEY}" -out "${CA_CERT}" >/dev/null 2>&1
 make_cert server localhost serverAuth "DNS:localhost,IP:127.0.0.1" 1001
 make_cert client "${CLIENT_IDENTITY}" clientAuth "DNS:${CLIENT_IDENTITY}" 1002
-make_cert wrong-client other-mcp.mesh.homelabb.cc clientAuth "DNS:other-mcp.mesh.homelabb.cc" 1003
+make_cert wrong-client other-client.mesh.homelabb.cc clientAuth "DNS:other-client.mesh.homelabb.cc" 1003
 
 echo "[3/9] starting mTLS daemon on ${BASE} (zone ${ZONE})"
 "${BIN}" \

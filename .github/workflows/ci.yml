@@ -24,17 +24,3 @@ jobs:
         run: go vet ./...
       - name: Test
         run: go test -race ./...
-
-  mcp:
-    name: MCP tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-      - name: Install test dependencies
-        run: pip install --no-cache-dir -r mcp/requirements.lock pytest
-      - name: Run MCP tests
-        working-directory: mcp
-        run: pytest -q

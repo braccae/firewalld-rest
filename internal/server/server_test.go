@@ -20,7 +20,7 @@ import (
 	"homelabb.cc/firewalld-rest/internal/firewalld"
 )
 
-const testClientIdentity = "fw-mcp.mesh.homelabb.cc"
+const testClientIdentity = "network-tools-mcp.mesh.homelabb.cc"
 
 type fakeFirewall struct {
 	mu sync.Mutex
@@ -232,7 +232,7 @@ func TestMTLSMissingCertificateReturns401BeforeDbus(t *testing.T) {
 }
 
 func TestMTLSClientIdentityMatching(t *testing.T) {
-	uri, err := url.Parse("spiffe://homelabb.cc/firewalld-rest/mcp")
+	uri, err := url.Parse("spiffe://homelabb.cc/firewalld-rest/client")
 	if err != nil {
 		t.Fatal(err)
 	}

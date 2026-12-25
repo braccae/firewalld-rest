@@ -11,11 +11,11 @@
 #   install -d -m 0750 -o root -g fwrest /etc/fwrest/tls
 #   chgrp fwrest /etc/fwrest/tls/server.key && chmod 0640 /etc/fwrest/tls/server.key
 #
-# --mtls-allowed-clients pins the MCP client certificate identity (matched
+# --mtls-allowed-clients pins the API client certificate identity (matched
 # against CommonName, DNS SAN, or URI SAN). Adjust it to the identity issued
 # by your OpenBao PKI client role. (It may alternatively be a SPIFFE URI SAN.)
 #
-# Restrict port 8443 in firewalld to the MCP host's source address; do not
+# Restrict port 8443 in firewalld to the API client host's source address; do not
 # attach the mesh interface to an accept-all zone such as `trusted`.
 
 [Unit]
@@ -37,7 +37,7 @@ ExecStart=/usr/local/bin/firewalld-dbus-rest \
     --tls-cert /etc/fwrest/tls/server.crt \
     --tls-key /etc/fwrest/tls/server.key \
     --tls-client-ca /etc/fwrest/tls/ca-bundle.pem \
-    --mtls-allowed-clients fw-mcp.mesh.homelabb.cc \
+    --mtls-allowed-clients network-tools-mcp.mesh.homelabb.cc \
     --allowed-zones public,internal,dmz,trusted \
     --protected-ports 22/tcp,8443/tcp \
     --default-timeout 300 \
