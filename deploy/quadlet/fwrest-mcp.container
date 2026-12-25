@@ -1,0 +1,56 @@
+# Rootless Podman Quadlet for the MCP server.
+# Install as ~/.config/containers/systemd/fwrest-mcp.container for a rootless
+# service user (for example, a dedicated `mcp` account), then:
+#   systemctl --user daemon-reload && systemctl --user start fwrest-mcp.service
+#
+# Create the mTLS material as Podman secrets from OpenBao-issued PEM files
+# (see README "Phase 3"):
+#   podman secret create --replace fwrest-mcp-ca          ca-bundle.pem
+#   podman secret create --replace fwrest-mcp-client-cert client-chain.pem
+#   podman secret create --replace fwrest-mcp-client-key  client.key
+
+[Unit]
+Description=firewalld REST MCP server (rootless Podman, mTLS)
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+Image=localhost/firewalld-rest-mcp:latest
+ContainerName=fwrest-mcp
+
+# Read-only host inventory. URLs and aliases are strictly allowlisted there.
+# The :Z label is for SELinux hosts; drop it if SELinux is disabled.
+Volume=/etc/fw-mcp/hosts.yaml:/etc/fw-mcp/hosts.yaml:ro,Z
+
+# OpenBao PKI mTLS material, mounted as files under /run/secrets/.
+# hosts.yaml points ca_file/client_cert/client_key at these paths.
+Secret=fwrest-mcp-ca,type=mount,target=fwrest-ca.crt,uid=2150,gid=2150,mode=0400
+Secret=fwrest-mcp-client-cert,type=mount,target=fwrest-client.crt,uid=2150,gid=2150,mode=0400
+Secret=fwrest-mcp-client-key,type=mount,target=fwrest-client.key,uid=2150,gid=2150,mode=0400
+
+Environment=FW_MCP_CONFIG=/etc/fw-mcp/hosts.yaml
+Environment=FW_MCP_LOG_LEVEL=INFO
+Environment=MCP_TRANSPORT=http
+Environment=MCP_HOST=0.0.0.0
+Environment=MCP_PORT=8000
+Environment=MCP_PATH=/mcp
+
+# Prefer binding the published port to the management/mesh IP only, e.g.:
+#   PublishPort=10.64.0.10:8000:8000
+# and restrict ingress in the host firewall to the MCP clients' addresses.
+PublishPort=8000:8000
+
+# Read-only root filesystem and no capabilities; the app only needs outbound
+# HTTPS to the configured mesh hosts. A tmpfs at /run/secrets is required on
+# current Podman/crun so secret mounts work with ReadOnly=true.
+ReadOnly=true
+Tmpfs=/tmp
+Tmpfs=/run/secrets
+DropCapability=ALL
+NoNewPrivileges=true
+
+[Service]
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

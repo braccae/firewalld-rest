@@ -1,0 +1,31 @@
+# Build from the repository root:
+#   podman build -f mcp/Containerfile -t localhost/firewalld-rest-mcp:latest mcp
+FROM docker.io/library/python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    FW_MCP_CONFIG=/etc/fw-mcp/hosts.yaml \
+    MCP_TRANSPORT=http \
+    MCP_HOST=0.0.0.0 \
+    MCP_PORT=8000 \
+    MCP_PATH=/mcp
+
+WORKDIR /app
+
+COPY requirements.lock /app/requirements.lock
+RUN pip install --no-cache-dir -r /app/requirements.lock
+
+COPY fw_mcp /app/fw_mcp
+
+RUN groupadd --gid 2150 fwmcp \
+    && useradd --uid 2150 --gid 2150 --no-create-home --shell /sbin/nologin --comment "firewalld MCP server" fwmcp \
+    && chown -R root:root /app \
+    && chmod -R a+rX /app
+
+USER 2150:2150
+
+EXPOSE 8000
+
+ENTRYPOINT ["python", "-m", "fw_mcp"]

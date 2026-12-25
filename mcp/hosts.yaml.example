@@ -1,0 +1,21 @@
+# Read-only inventory mounted into the MCP container at /etc/fw-mcp/hosts.yaml.
+# Only aliases listed here can be targeted by MCP tools; URLs are never taken
+# from tool input. HTTPS with OpenBao PKI mTLS is mandatory.
+
+request_timeout: 5.0
+
+# OpenBao PKI CA chain used to verify each host's server certificate.
+ca_file: /run/secrets/fwrest-ca.crt
+
+# Client certificate chain and private key presented to each host. The
+# identity (CommonName / DNS SAN / URI SAN) must match the host daemon's
+# --mtls-allowed-clients allowlist.
+client_cert: /run/secrets/fwrest-client.crt
+client_key: /run/secrets/fwrest-client.key
+
+hosts:
+  proxmox-1:
+    url: https://proxmox-1.mesh.homelabb.cc:8443
+
+  db-1:
+    url: https://db-1.mesh.homelabb.cc:8443

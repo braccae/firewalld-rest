@@ -1,0 +1,8 @@
+/bin/
+/.venv-mcp/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+.ruff_cache/
+.env

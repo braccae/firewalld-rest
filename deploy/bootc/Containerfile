@@ -1,0 +1,32 @@
+# Build the host-native daemon into an AlmaLinux 10 bootc image.
+# Build context is the repository root, for example:
+#   podman build -f deploy/bootc/Containerfile \
+#     --build-arg BASE_IMAGE=quay.io/almalinuxorg/almalinux-bootc:10 \
+#     -t registry.lab.homelabb.cc/homelab/almalinux-bootc-fwrest:10 .
+#
+# Then rebase/upgrade hosts with bootc (or your image build pipeline).
+
+ARG BASE_IMAGE=quay.io/almalinuxorg/almalinux-bootc:10
+
+FROM docker.io/library/golang:1.27 AS builder
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd ./cmd
+COPY internal ./internal
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" \
+    -o /out/firewalld-dbus-rest ./cmd/firewalld-dbus-rest
+
+FROM ${BASE_IMAGE}
+
+COPY --from=builder /out/firewalld-dbus-rest /usr/local/bin/firewalld-dbus-rest
+COPY deploy/host/sysusers.d/fwrest.conf /usr/lib/sysusers.d/fwrest.conf
+COPY deploy/host/polkit-1/rules.d/50-fwrest-firewalld.rules /usr/share/polkit-1/rules.d/50-fwrest-firewalld.rules
+COPY deploy/host/systemd/system/firewalld-dbus-rest.service /usr/lib/systemd/system/firewalld-dbus-rest.service
+
+RUN chmod 0755 /usr/local/bin/firewalld-dbus-rest \
+    && chmod 0644 \
+        /usr/lib/sysusers.d/fwrest.conf \
+        /usr/share/polkit-1/rules.d/50-fwrest-firewalld.rules \
+        /usr/lib/systemd/system/firewalld-dbus-rest.service \
+    && systemctl enable firewalld-dbus-rest.service

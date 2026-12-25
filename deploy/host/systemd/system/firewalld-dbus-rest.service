@@ -1,0 +1,72 @@
+# Installed into the bootc image at
+# /usr/lib/systemd/system/firewalld-dbus-rest.service.
+#
+# TLS / mTLS material is issued by OpenBao PKI and delivered by OpenBao Agent
+# (or your provisioning flow) to /etc/fwrest/tls:
+#   /etc/fwrest/tls/server.crt       host server certificate (SAN matches host FQDN)
+#   /etc/fwrest/tls/server.key       server private key (0640 root:fwrest)
+#   /etc/fwrest/tls/ca-bundle.pem    OpenBao PKI CA chain used to verify clients
+#
+# The fwrest group needs read access to /etc/fwrest/tls and server.key, e.g.:
+#   install -d -m 0750 -o root -g fwrest /etc/fwrest/tls
+#   chgrp fwrest /etc/fwrest/tls/server.key && chmod 0640 /etc/fwrest/tls/server.key
+#
+# --mtls-allowed-clients pins the MCP client certificate identity (matched
+# against CommonName, DNS SAN, or URI SAN). Adjust it to the identity issued
+# by your OpenBao PKI client role. (It may alternatively be a SPIFFE URI SAN.)
+#
+# Restrict port 8443 in firewalld to the MCP host's source address; do not
+# attach the mesh interface to an accept-all zone such as `trusted`.
+
+[Unit]
+Description=firewalld D-Bus REST API (mTLS)
+Wants=network-online.target
+After=network-online.target dbus.service firewalld.service
+Requires=dbus.service
+
+[Service]
+Type=simple
+User=fwrest
+Group=fwrest
+StateDirectory=fwrest
+StateDirectoryMode=0750
+
+ExecStart=/usr/local/bin/firewalld-dbus-rest \
+    --host 0.0.0.0 \
+    --port 8443 \
+    --tls-cert /etc/fwrest/tls/server.crt \
+    --tls-key /etc/fwrest/tls/server.key \
+    --tls-client-ca /etc/fwrest/tls/ca-bundle.pem \
+    --mtls-allowed-clients fw-mcp.mesh.homelabb.cc \
+    --allowed-zones public,internal,dmz,trusted \
+    --protected-ports 22/tcp,8443/tcp \
+    --default-timeout 300 \
+    --max-timeout 86400 \
+    --dbus-timeout 5s
+# SIGHUP reloads the server cert/key and client CA bundle from disk for
+# OpenBao PKI certificate rotation.
+ExecReload=/bin/kill -HUP $MAINPID
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+UMask=0077
+
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=15s
+
+[Install]
+WantedBy=multi-user.target

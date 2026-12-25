@@ -1,0 +1,101 @@
+name: Build and Release Binary
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: go vet ./...
+      - run: go test -race ./...
+
+  build:
+    name: Build linux/${{ matrix.arch }}
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goarch: amd64
+            arch: x86_64
+          - goarch: arm64
+            arch: aarch64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build static binary
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          version="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then
+            version="dev-${GITHUB_SHA::7}"
+          fi
+          go build -trimpath \
+            -ldflags="-s -w -X main.version=${version}" \
+            -o "dist/firewalld-dbus-rest-linux-${{ matrix.arch }}" \
+            ./cmd/firewalld-dbus-rest
+      - name: Inspect artifact
+        run: |
+          set -euo pipefail
+          artifact="dist/firewalld-dbus-rest-linux-${{ matrix.arch }}"
+          file "${artifact}"
+          if [[ "${{ matrix.goarch }}" == "amd64" ]]; then
+            "${artifact}" --version
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firewalld-dbus-rest-linux-${{ matrix.arch }}
+          path: dist/firewalld-dbus-rest-linux-${{ matrix.arch }}
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Generate checksums
+        working-directory: dist
+        run: sha256sum firewalld-dbus-rest-linux-x86_64 firewalld-dbus-rest-linux-aarch64 > SHA256SUMS
+      - name: Create or update release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          files=(firewalld-dbus-rest-linux-x86_64 firewalld-dbus-rest-linux-aarch64 SHA256SUMS)
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" "${files[@]}" --clobber
+          else
+            gh release create "${GITHUB_REF_NAME}" "${files[@]}" \
+              --title "${GITHUB_REF_NAME}" \
+              --generate-notes \
+              --verify-tag
+          fi

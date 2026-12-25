@@ -1,0 +1,20 @@
+// Installed into the bootc image at
+// /usr/share/polkit-1/rules.d/50-fwrest-firewalld.rules.
+//
+// firewalld checks these distinct PolicyKit action IDs:
+//   org.fedoraproject.FirewallD1.config       addPort / removePort / reload / runtimeToPermanent
+//   org.fedoraproject.FirewallD1.config.info  getPorts (and other read calls)
+//   org.fedoraproject.FirewallD1.info         general info
+//   org.fedoraproject.FirewallD1.all          umbrella action
+//
+// Only the dedicated fwrest account is granted access, and only to the
+// firewall actions the REST daemon needs.
+polkit.addRule(function(action, subject) {
+    if ((action.id === "org.fedoraproject.FirewallD1.all" ||
+         action.id === "org.fedoraproject.FirewallD1.info" ||
+         action.id === "org.fedoraproject.FirewallD1.config" ||
+         action.id === "org.fedoraproject.FirewallD1.config.info") &&
+        subject.user === "fwrest") {
+        return polkit.Result.YES;
+    }
+});
