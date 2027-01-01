@@ -83,6 +83,8 @@ func TestSortPorts(t *testing.T) {
 		{Port: 443, Protocol: "udp"},
 		{Port: 53, Protocol: "udp"},
 		{Port: 443, Protocol: "tcp"},
+		{Port: 50100, PortEnd: 50200, Protocol: "tcp"},
+		{Port: 50100, Protocol: "tcp"},
 	}
 	SortPorts(ports)
 	want := []Port{
@@ -90,10 +92,53 @@ func TestSortPorts(t *testing.T) {
 		{Port: 443, Protocol: "tcp"},
 		{Port: 443, Protocol: "udp"},
 		{Port: 8080, Protocol: "tcp"},
+		{Port: 50100, Protocol: "tcp"},
+		{Port: 50100, PortEnd: 50200, Protocol: "tcp"},
 	}
 	for i := range want {
 		if ports[i] != want[i] {
 			t.Fatalf("ports = %v, want %v", ports, want)
+		}
+	}
+}
+
+func TestParsePortValue(t *testing.T) {
+	cases := []struct {
+		in      string
+		want    Port
+		wantErr bool
+	}{
+		{in: "443", want: Port{Port: 443}},
+		{in: "1", want: Port{Port: 1}},
+		{in: "65535", want: Port{Port: 65535}},
+		{in: "50100-50200", want: Port{Port: 50100, PortEnd: 50200}},
+		{in: "443-443", want: Port{Port: 443}},
+		{in: "0", wantErr: true},
+		{in: "065535", wantErr: true},
+		{in: "70000", wantErr: true},
+		{in: "50100-50000", wantErr: true},
+		{in: "50100-70000", wantErr: true},
+		{in: "50100-", wantErr: true},
+		{in: "-50200", wantErr: true},
+		{in: "50100-50100-50200", wantErr: true},
+		{in: "abc", wantErr: true},
+		{in: "443/tcp", wantErr: true},
+		{in: "", wantErr: true},
+	}
+	for _, tc := range cases {
+		got, err := parsePortValue(tc.in)
+		if tc.wantErr {
+			if err == nil {
+				t.Errorf("parsePortValue(%q) = %+v, want error", tc.in, got)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("parsePortValue(%q) error: %v", tc.in, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("parsePortValue(%q) = %+v, want %+v", tc.in, got, tc.want)
 		}
 	}
 }

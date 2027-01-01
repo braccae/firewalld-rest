@@ -26,9 +26,11 @@ const (
 	ObjectPath = dbus.ObjectPath("/org/fedoraproject/FirewallD1")
 )
 
-// Port is a single port/protocol pair enabled in a firewalld zone.
+// Port is a port rule enabled in a firewalld zone. Port is the start port and
+// PortEnd, when nonzero, is the inclusive end port of a port range.
 type Port struct {
 	Port     int    `json:"port"`
+	PortEnd  int    `json:"port_end,omitempty"`
 	Protocol string `json:"protocol"`
 }
 
@@ -151,14 +153,58 @@ func (c *Client) GetPorts(ctx context.Context, zone string) ([]Port, error) {
 		if len(pair) < 2 {
 			return nil, &Error{Kind: KindBackend, Message: "firewalld returned a malformed port entry"}
 		}
-		n, err := strconv.Atoi(pair[0])
-		if err != nil || n < 1 || n > 65535 {
+		entry, err := parsePortValue(pair[0])
+		if err != nil {
 			return nil, &Error{Kind: KindBackend, Message: fmt.Sprintf("firewalld returned invalid port %q", pair[0])}
 		}
-		ports = append(ports, Port{Port: n, Protocol: pair[1]})
+		entry.Protocol = pair[1]
+		ports = append(ports, entry)
 	}
 	SortPorts(ports)
 	return ports, nil
+}
+
+// parsePortValue parses a firewalld getPorts port string, which is either a
+// single port ("443") or an inclusive range ("50100-50200").
+func parsePortValue(raw string) (Port, error) {
+	startRaw, endRaw, isRange := strings.Cut(raw, "-")
+	start, err := parsePortNumber(startRaw)
+	if err != nil {
+		return Port{}, err
+	}
+	if !isRange {
+		return Port{Port: start}, nil
+	}
+	if strings.Contains(endRaw, "-") {
+		return Port{}, fmt.Errorf("multiple range separators in %q", raw)
+	}
+	end, err := parsePortNumber(endRaw)
+	if err != nil {
+		return Port{}, err
+	}
+	if end < start {
+		return Port{}, fmt.Errorf("range end %d is before start %d", end, start)
+	}
+	if end == start {
+		return Port{Port: start}, nil
+	}
+	return Port{Port: start, PortEnd: end}, nil
+}
+
+func parsePortNumber(raw string) (int, error) {
+	if raw == "" || len(raw) > 5 || raw[0] == '0' {
+		return 0, errors.New("invalid port number")
+	}
+	for _, c := range raw {
+		if c < '0' || c > '9' {
+			return 0, errors.New("invalid port number")
+		}
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > 65535 {
+		return 0, errors.New("port out of range")
+	}
+	return n, nil
 }
 
 // AddPort adds a runtime port to zone. timeout is in seconds; 0 means the
@@ -193,7 +239,9 @@ func SortPorts(ports []Port) {
 	for i := 1; i < len(ports); i++ {
 		for j := i; j > 0; j-- {
 			a, b := ports[j-1], ports[j]
-			if a.Port < b.Port || (a.Port == b.Port && a.Protocol <= b.Protocol) {
+			if a.Port < b.Port ||
+				(a.Port == b.Port && a.PortEnd < b.PortEnd) ||
+				(a.Port == b.Port && a.PortEnd == b.PortEnd && a.Protocol <= b.Protocol) {
 				break
 			}
 			ports[j-1], ports[j] = b, a

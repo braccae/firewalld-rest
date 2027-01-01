@@ -336,6 +336,25 @@ func TestListPortsReturnsSortedPorts(t *testing.T) {
 	}
 }
 
+func TestListPortsIncludesRangeAndOmitsEmptyPortEnd(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.fw.ports = []firewalld.Port{
+		{Port: 5173, Protocol: "tcp"},
+		{Port: 50100, PortEnd: 50200, Protocol: "tcp"},
+	}
+	rec := env.do(http.MethodGet, "/v1/zones/public/ports", "", authHeaders())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `{"port":5173,"protocol":"tcp"}`) {
+		t.Fatalf("single port missing or unexpected port_end: %s", body)
+	}
+	if !strings.Contains(body, `{"port":50100,"port_end":50200,"protocol":"tcp"}`) {
+		t.Fatalf("range port missing port_end: %s", body)
+	}
+}
+
 func TestListPortsEmptyIsArrayNotNull(t *testing.T) {
 	env := newTestEnv(t, nil)
 	env.fw.ports = nil

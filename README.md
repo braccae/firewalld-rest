@@ -63,7 +63,7 @@ Every response includes `X-Request-ID` (the caller's value if it matches
 | Method | Path | D-Bus call | Notes |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/v1/health` | none | No client certificate required; liveness only |
-| `GET` | `/v1/zones/{zone}/ports` | `zone.getPorts` | Returns sorted `{zone, ports:[{port, protocol}]}` |
+| `GET` | `/v1/zones/{zone}/ports` | `zone.getPorts` | Returns sorted `{zone, ports:[{port, port_end?, protocol}]}`; ranges include inclusive `port_end` |
 | `POST` | `/v1/zones/{zone}/ports` | `zone.addPort` | Body: `{port, protocol, timeout?}`; `timeout` defaults to 300s |
 | `DELETE` | `/v1/zones/{zone}/ports/{port}/{proto}` | `zone.removePort` | Protected ports require `?override=true` |
 | `POST` | `/v1/zones/{zone}/commit` | `runtimeToPermanent` or `reload` | Body: `{operation?}`; default `runtimeToPermanent` |
@@ -107,6 +107,7 @@ curl -sS --cacert "$CA" "$BASE/v1/zones/public/ports"
 curl -sS --cacert "$CA" --cert "$CERT" --key "$KEY" \
   "$BASE/v1/zones/public/ports"
 # {"zone":"public","ports":[{"port":5173,"protocol":"tcp"}]}
+# Port ranges are reported as e.g. {"port":50100,"port_end":50200,"protocol":"tcp"}
 
 curl -sS --cacert "$CA" --cert "$CERT" --key "$KEY" \
   -H 'Content-Type: application/json' \

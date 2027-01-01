@@ -33,10 +33,15 @@ WRONG_KEY="${TMPDIR}/wrong-client.key"
 
 DAEMON_PID=""
 TEST_PORT=""
+TEST_RANGE="50100-50200"
+ADDED_RANGE=0
 
 cleanup() {
     if [[ -n "${TEST_PORT}" ]]; then
         firewall-cmd --zone="${ZONE}" --remove-port="${TEST_PORT}/tcp" >/dev/null 2>&1 || true
+    fi
+    if [[ "${ADDED_RANGE}" == "1" ]]; then
+        firewall-cmd --zone="${ZONE}" --remove-port="${TEST_RANGE}/tcp" >/dev/null 2>&1 || true
     fi
     if [[ -n "${DAEMON_PID}" ]] && kill -0 "${DAEMON_PID}" 2>/dev/null; then
         kill "${DAEMON_PID}" 2>/dev/null || true
@@ -137,9 +142,21 @@ expect_status 400 --cert "${CLIENT_CERT}" --key "${CLIENT_KEY}" -H 'Content-Type
 expect_status 400 --cert "${CLIENT_CERT}" --key "${CLIENT_KEY}" -H 'Content-Type: application/json' \
     -d '{"port":443,"protocol":"icmp"}' "${BASE}/v1/zones/${ZONE}/ports" >/dev/null
 
-echo "[6/9] list ports"
-expect_status 200 --cert "${CLIENT_CERT}" --key "${CLIENT_KEY}" \
-    "${BASE}/v1/zones/${ZONE}/ports" >/dev/null
+echo "[6/9] list ports (including port range)"
+if ! firewall-cmd --zone="${ZONE}" --query-port="${TEST_RANGE}/tcp" >/dev/null 2>&1; then
+    firewall-cmd --zone="${ZONE}" --add-port="${TEST_RANGE}/tcp" >/dev/null
+    ADDED_RANGE=1
+fi
+list_body=$(expect_status 200 --cert "${CLIENT_CERT}" --key "${CLIENT_KEY}" \
+    "${BASE}/v1/zones/${ZONE}/ports")
+if ! grep -q '"port_end":50200' <<<"${list_body}"; then
+    echo "list ports did not include range ${TEST_RANGE}: ${list_body}" >&2
+    exit 1
+fi
+if [[ "${ADDED_RANGE}" == "1" ]]; then
+    firewall-cmd --zone="${ZONE}" --remove-port="${TEST_RANGE}/tcp" >/dev/null
+    ADDED_RANGE=0
+fi
 
 for candidate in 45999 45998 45997 45996 45995; do
     if ! firewall-cmd --zone="${ZONE}" --query-port="${candidate}/tcp" >/dev/null 2>&1; then
